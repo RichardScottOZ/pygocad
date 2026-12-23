@@ -5,7 +5,7 @@
 
 `pygocad` unifies and modernizes [`GOCAD_TS-Surface-Reader`](https://github.com/RichardScottOZ/GOCAD_TS-Surface-Reader) and [`GOCAD_SG_Grid_Reader`](https://github.com/RichardScottOZ/GOCAD_SG_Grid_Reader) into a single pure-Python package covering the core GOCAD geological modeling formats, exporting cleanly to **PyVista** (`PolyData`, `ImageData`, `StructuredGrid`), **VTK**, **`xarray` / NetCDF / Zarr**, and **GeoH5 (`.geoh5`)**.
 
-Companion to [`pylfread`](https://github.com/RichardScottOZ/pylfread) (Leapfrog) and [`pygdb`](https://github.com/jcapriot/pygdb) (Geosoft GDB).
+Companion to [`pylfread`](https://github.com/RichardScottOZ/pylfread) (Leapfrog), [`pymmread`](https://github.com/RichardScottOZ/pymmread) (Micromine), [`pysrread`](https://github.com/RichardScottOZ/pysrread) (Surpac), and [`pygdb`](https://github.com/jcapriot/pygdb) (Geosoft GDB).
 
 ---
 
@@ -65,3 +65,15 @@ pygocad info 3D_geology.vo
 pygocad convert 3D_geology.vo --to netcdf --out 3D_geology.nc
 pygocad convert F1_Youanmi_Shear_Zone.ts --to geoh5 --out youanmi.geoh5
 ```
+
+---
+
+## Related Open-Source Geological Format Readers
+
+- [`pylfread`](https://github.com/RichardScottOZ/pylfread) — Clean-room reader for Leapfrog Geo / Viewer formats
+- [`pymmread`](https://github.com/RichardScottOZ/pymmread) — Clean-room reader for Micromine formats (`.TRIDB`, `.TDB`, `.DHDB`, `.DAT`, `.GRD`)
+- [`pysrread`](https://github.com/RichardScottOZ/pysrread) — Clean-room reader for GEOVIA Surpac formats (`.str`, `.dtm`, `.mdl` v3.0 & v4.0)
+- [`gmchicot/ryan-tools`](https://github.com/gmchicot/ryan-tools) — Surpac binary `.dtm` / `.str` format notes & tooling
+- [`matthew-nimmo/mining-ds-toolkit`](https://github.com/matthew-nimmo/mining-ds-toolkit) — Datamine binary `.dm` converter ([Python conversion fork](https://github.com/RichardScottOZ/mining-ds-toolkit))
+- [`ObjectivitySRC/PVGPlugins`](https://github.com/ObjectivitySRC/PVGPlugins) — Legacy C++ Datamine `.dm` reader (`DataMineReader`)
+- [`jcapriot/pygdb`](https://github.com/jcapriot/pygdb) — Clean-room Geosoft `.gdb` / `.grd` reader in Rust & Python ([HTTP-206 remote-scan fork](https://github.com/RichardScottOZ/pygdb))
