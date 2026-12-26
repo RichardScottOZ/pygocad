@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pygocad"
-version = "0.1.0"
+version = "0.1.1"
 description = "Unified pure-Python reader and open-format converter (PyVista, VTK, xarray/NetCDF/Zarr, GeoH5) for GOCAD files (.ts, .vo, .sg, .vs, .pl)"
 readme = "README.md"
 license = "MIT"

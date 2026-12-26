@@ -22,19 +22,19 @@ __all__ = [
     "GocadSGReader",
     "read_sg_grid",
 ]
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
-def read(path: str | Path):
+def read(path: str | Path, byteorder: str = "auto"):
     """Auto-detect GOCAD object type by extension (.ts, .vo, .sg, .vs, .pl) and return its reader."""
     p = Path(path)
     ext = p.suffix.lower()
     if ext == ".ts":
         return TSurf(p)
     if ext == ".vo":
-        return Voxet(p)
+        return Voxet(p, byteorder=byteorder)
     if ext == ".sg":
-        return SGrid(p)
+        return SGrid(p, byteorder=byteorder)
     if ext == ".vs":
         return VSet(p)
     if ext == ".pl":

@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 
 from pygocad._header import (
+    compute_gocad_axis_geometry,
+    detect_float_byteorder,
     native_array,
     parse_gocad_common_header,
     read_gocad_binary_property,
@@ -21,12 +23,12 @@ class SGrid:
     """Unified reader for GOCAD SGrid (.sg) files.
 
     Supports:
-    - Curvilinear SGrids with binary ``POINTS_FILE`` (big-endian float32 XYZ triples) -> ``pyvista.StructuredGrid``
-    - Rectilinear SGrids with ``AXIS_O / U / V / W / N`` -> ``pyvista.ImageData`` & ``xarray.Dataset``
-    - Both binary (``@@``) and ASCII property sidecars, with proper ``PROP_ESIZE``/``PROP_ETYPE``/``NO_DATA_VALUE`` handling.
+    - Curvilinear SGrids with binary ``POINTS_FILE`` (IEEE float32/float64 XYZ triples) -> ``pyvista.StructuredGrid``
+    - Rectilinear SGrids with ``AXIS_O / U / V / W / MIN / MAX / N`` -> ``pyvista.ImageData`` / ``StructuredGrid`` & ``xarray.Dataset``
+    - Both binary (``@@``/RAW) and ASCII property sidecars, with ``PROP_ESIZE``/``PROP_ETYPE``/``NO_DATA_VALUE`` & byte-order handling.
     """
 
-    def __init__(self, path: str | Path, byteorder: str = ">"):
+    def __init__(self, path: str | Path, byteorder: str = "auto"):
         self.path = Path(path)
         if not self.path.is_file():
             raise FileNotFoundError(f"GOCAD SG file not found: {self.path}")
@@ -45,20 +47,27 @@ class SGrid:
         self.flags_file: str | None = meta["flags_file"]
 
         self.dimensions: tuple[int, int, int] | None = self.axis.get("N")
-        self.origin: tuple[float, float, float] | None = (
-            tuple(float(x) for x in self.axis["O"]) if "O" in self.axis else None
-        )
+        self.origin: tuple[float, float, float] | None = None
         self.spacing: tuple[float, float, float] | None = None
+        self.du_vec: np.ndarray | None = None
+        self.dv_vec: np.ndarray | None = None
+        self.dw_vec: np.ndarray | None = None
+        self.axis_min: np.ndarray | None = None
+        self.axis_max: np.ndarray | None = None
+        self.is_axis_aligned: bool = True
+
         if "U" in self.axis and self.dimensions is not None:
-            nx, ny, nz = self.dimensions
-            u = self.axis["U"]
-            v = self.axis.get("V", np.zeros(3))
-            w = self.axis.get("W", np.zeros(3))
-            self.spacing = (
-                float(np.linalg.norm(u) / max(nx - 1, 1)),
-                float(np.linalg.norm(v) / max(ny - 1, 1)),
-                float(np.linalg.norm(w) / max(nz - 1, 1)),
-            )
+            geom = compute_gocad_axis_geometry(self.axis)
+            self.origin = tuple(float(x) for x in geom["origin"])
+            self.du_vec = geom["du_vec"]
+            self.dv_vec = geom["dv_vec"]
+            self.dw_vec = geom["dw_vec"]
+            self.axis_min = geom["axis_min"]
+            self.axis_max = geom["axis_max"]
+            self.spacing = geom["spacing"]
+            self.is_axis_aligned = geom["is_axis_aligned"]
+        elif "O" in self.axis:
+            self.origin = tuple(float(x) for x in self.axis["O"])
 
         self._prop_by_name: dict[str, str] = {p["name"]: pid for pid, p in self.properties.items()}
 
@@ -86,12 +95,13 @@ class SGrid:
         n_pts = nx * ny * nz
         raw = ppath.read_bytes()
         payload = len(raw) - self.points_offset
-        if payload == n_pts * 3 * 4:
-            dt = np.dtype(f"{self.byteorder}f4")
-        elif payload == n_pts * 3 * 8:
-            dt = np.dtype(f"{self.byteorder}f8")
-        else:
-            dt = np.dtype(f"{self.byteorder}f4")
+        esize = 8 if payload == n_pts * 3 * 8 else 4
+        bo = (
+            detect_float_byteorder(raw, offset=self.points_offset, esize=esize, count=n_pts * 3)
+            if self.byteorder == "auto"
+            else self.byteorder
+        )
+        dt = np.dtype(f"{bo}f{esize}")
         arr = np.frombuffer(raw, dtype=dt, count=n_pts * 3, offset=self.points_offset).astype(np.float64)
         return arr.reshape((nx, ny, nz, 3), order="F")
 
@@ -123,6 +133,21 @@ class SGrid:
 
         if self.points_file and (self.path.parent / self.points_file).exists():
             pts = self.read_points()
+            grid = pv.StructuredGrid(pts[..., 0], pts[..., 1], pts[..., 2])
+        elif self.du_vec is not None and not self.is_axis_aligned:
+            ii, jj, kk = np.meshgrid(
+                np.arange(nx, dtype=np.float64),
+                np.arange(ny, dtype=np.float64),
+                np.arange(nz, dtype=np.float64),
+                indexing="ij",
+            )
+            orig = np.asarray(self.origin or (0.0, 0.0, 0.0), dtype=np.float64)
+            pts = (
+                orig[None, None, None, :]
+                + ii[..., None] * self.du_vec[None, None, None, :]
+                + jj[..., None] * self.dv_vec[None, None, None, :]
+                + kk[..., None] * self.dw_vec[None, None, None, :]
+            )
             grid = pv.StructuredGrid(pts[..., 0], pts[..., 1], pts[..., 2])
         else:
             dx, dy, dz = self.spacing or (1.0, 1.0, 1.0)
@@ -156,10 +181,15 @@ class SGrid:
             raise ValueError("Grid dimensions (AXIS_N) not defined")
         nx, ny, nz = self.dimensions
         ox, oy, oz = self.origin or (0.0, 0.0, 0.0)
-        dx, dy, dz = self.spacing or (1.0, 1.0, 1.0)
-        xs = ox + np.arange(nx, dtype=np.float64) * dx
-        ys = oy + np.arange(ny, dtype=np.float64) * dy
-        zs = oz + np.arange(nz, dtype=np.float64) * dz
+        if self.du_vec is not None and self.dv_vec is not None and self.dw_vec is not None:
+            xs = ox + np.arange(nx, dtype=np.float64) * self.du_vec[0]
+            ys = oy + np.arange(ny, dtype=np.float64) * self.dv_vec[1]
+            zs = oz + np.arange(nz, dtype=np.float64) * self.dw_vec[2]
+        else:
+            dx, dy, dz = self.spacing or (1.0, 1.0, 1.0)
+            xs = ox + np.arange(nx, dtype=np.float64) * dx
+            ys = oy + np.arange(ny, dtype=np.float64) * dy
+            zs = oz + np.arange(nz, dtype=np.float64) * dz
 
         prop_ids = list(self.properties.keys()) if properties is None else [self._resolve_prop_id(p) for p in properties]
         data_vars = {}
@@ -243,7 +273,8 @@ def read_sg_grid(
     sg_file: str | Path,
     properties: list[str] | None = None,
     return_pyvista: bool = True,
+    byteorder: str = "auto",
 ):
     """Backwards-compatible convenience function matching GOCAD_SG_Grid_Reader."""
-    reader = SGrid(sg_file)
+    reader = SGrid(sg_file, byteorder=byteorder)
     return reader.to_pyvista(properties_to_load=properties) if return_pyvista else reader

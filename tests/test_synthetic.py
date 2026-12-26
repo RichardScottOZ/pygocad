@@ -221,3 +221,247 @@ END
         assert ws.objects[0].n_vertices == 2
     with geoh5py.Workspace(g5_l, mode="r") as ws:
         assert ws.objects[0].n_cells == 2
+
+
+def test_voxet_axis_min_max_scaled_and_cropped(tmp_path: Path):
+    """Regression: unit-vector AXIS_U/V/W scaled by AXIS_MIN/AXIS_MAX (e.g. degree grids) and non-zero AXIS_MIN."""
+    # Case 1: unit-vector axes with AXIS_MAX giving 0.5, 0.5, 0.05 spacing and last X node at 165.0
+    nx, ny, nz = 131, 5, 3
+    vals = np.linspace(1.0, 10.0, nx * ny * nz, dtype=">f4")
+    (tmp_path / "scaled_prop").write_bytes(vals.tobytes())  # raw binary WITHOUT @@ and WITHOUT PROP_FORMAT
+
+    vo = tmp_path / "scaled.vo"
+    vo.write_text(
+        f"""GOCAD Voxet 1
+HEADER {{
+name:ScaledDegreeVoxet
+}}
+AXIS_O 100.0 -45.0 0.0
+AXIS_U 1.0 0.0 0.0
+AXIS_V 0.0 1.0 0.0
+AXIS_W 0.0 0.0 1.0
+AXIS_MIN 0.0 0.0 0.0
+AXIS_MAX 65.0 2.0 0.1
+AXIS_N {nx} {ny} {nz}
+PROPERTY 1 "velocity"
+PROP_FILE 1 scaled_prop
+PROP_ESIZE 1 4
+PROP_ETYPE 1 IEEE
+END
+""",
+        encoding="utf-8",
+    )
+
+    vox = pygocad.read(vo)
+    assert vox.origin.tolist() == pytest.approx([100.0, -45.0, 0.0])
+    assert vox.spacing == pytest.approx((0.5, 0.5, 0.05))
+    last_x = float(vox.origin[0] + (nx - 1) * vox.du_vec[0])
+    assert last_x == pytest.approx(165.0)
+    arr = vox.read_property("velocity")
+    assert arr.shape == (nx, ny, nz)
+    assert arr[0, 0, 0] == pytest.approx(1.0)
+    assert arr[-1, -1, -1] == pytest.approx(10.0)
+
+    xr = pytest.importorskip("xarray")
+    ds = vox.to_xarray()
+    assert float(ds.coords["x"][0]) == pytest.approx(100.0)
+    assert float(ds.coords["x"][-1]) == pytest.approx(165.0)
+    assert float(ds.coords["z"][-1]) == pytest.approx(0.1)
+
+    pv = pytest.importorskip("pyvista")
+    img = vox.to_pyvista()
+    assert isinstance(img, pv.ImageData)
+    assert img.bounds == pytest.approx((100.0, 165.0, -45.0, -43.0, 0.0, 0.1))
+
+    # Case 2: cropped sub-voxet with non-zero AXIS_MIN
+    vo_crop = tmp_path / "cropped.vo"
+    (tmp_path / "crop_prop@@").write_bytes(np.ones(2 * 2 * 2, dtype=">f4").tobytes())
+    vo_crop.write_text(
+        """GOCAD Voxet 1
+HEADER {
+name:CroppedVoxet
+}
+AXIS_O 1000.0 2000.0 -500.0
+AXIS_U 100.0 0.0 0.0
+AXIS_V 0.0 200.0 0.0
+AXIS_W 0.0 0.0 50.0
+AXIS_MIN 0.25 0.5 0.2
+AXIS_MAX 0.75 1.0 0.8
+AXIS_N 2 2 2
+PROPERTY 1 "flag"
+PROP_FILE 1 crop_prop@@
+PROP_ESIZE 1 4
+END
+""",
+        encoding="utf-8",
+    )
+    vc = pygocad.read(vo_crop)
+    assert vc.origin.tolist() == pytest.approx([1025.0, 2100.0, -490.0])
+    assert vc.spacing == pytest.approx((50.0, 100.0, 30.0))
+
+
+def test_sgrid_rectilinear_axis_min_max(tmp_path: Path):
+    """Regression: rectilinear SGrid must also respect AXIS_MIN and AXIS_MAX."""
+    nx, ny, nz = 5, 3, 2
+    vals = np.arange(nx * ny * nz, dtype=">f4")
+    (tmp_path / "rect_prop@@").write_bytes(vals.tobytes())
+    sg = tmp_path / "rect.sg"
+    sg.write_text(
+        f"""GOCAD SGrid 1
+HEADER {{
+name:RectSGrid
+}}
+AXIS_O 100.0 -40.0 0.0
+AXIS_U 1.0 0.0 0.0
+AXIS_V 0.0 1.0 0.0
+AXIS_W 0.0 0.0 1.0
+AXIS_MIN 10.0 0.0 0.0
+AXIS_MAX 30.0 4.0 0.5
+AXIS_N {nx} {ny} {nz}
+PROPERTY 1 "vp"
+PROP_FILE 1 rect_prop@@
+PROP_ESIZE 1 4
+END
+""",
+        encoding="utf-8",
+    )
+    grid = pygocad.read(sg)
+    assert isinstance(grid, SGrid)
+    assert grid.origin == pytest.approx((110.0, -40.0, 0.0))
+    assert grid.spacing == pytest.approx((5.0, 2.0, 0.5))
+
+    ds = grid.to_xarray()
+    assert float(ds.coords["x"][0]) == pytest.approx(110.0)
+    assert float(ds.coords["x"][-1]) == pytest.approx(130.0)
+    assert float(ds.coords["y"][-1]) == pytest.approx(-36.0)
+    assert float(ds.coords["z"][-1]) == pytest.approx(0.5)
+
+
+def test_property_missing_prop_format_ascii_and_raw_without_at(tmp_path: Path):
+    """Missing PROP_FORMAT without @@ must detect ASCII numeric text vs raw binary cleanly."""
+    nx, ny, nz = 2, 2, 2
+    expected = np.array([1.5, 2.5, 3.5, -999.0, 5.5, 6.5, 7.5, 8.5], dtype=np.float64)
+
+    # 1. ASCII sidecar without @@ and without PROP_FORMAT
+    (tmp_path / "ascii_vals.dat").write_text("\n".join(str(x) for x in expected) + "\n", encoding="utf-8")
+    # 2. RAW binary sidecar without @@ and without PROP_FORMAT
+    (tmp_path / "raw_vals.bin").write_bytes(expected.astype(">f4").tobytes())
+
+    vo = tmp_path / "mixed_fmt.vo"
+    vo.write_text(
+        f"""GOCAD Voxet 1
+HEADER {{
+name:MixedFmt
+}}
+AXIS_O 0 0 0
+AXIS_U 10 0 0
+AXIS_V 0 10 0
+AXIS_W 0 0 10
+AXIS_N {nx} {ny} {nz}
+PROPERTY 1 "ascii_no_fmt"
+PROP_FILE 1 ascii_vals.dat
+PROP_NO_DATA_VALUE 1 -999
+PROPERTY 2 "raw_no_at_no_fmt"
+PROP_FILE 2 raw_vals.bin
+PROP_ESIZE 2 4
+PROP_ETYPE 2 IEEE
+PROP_NO_DATA_VALUE 2 -999
+END
+""",
+        encoding="utf-8",
+    )
+    vox = pygocad.read(vo)
+    a_ascii = vox.read_property("ascii_no_fmt").ravel(order="F")
+    a_raw = vox.read_property("raw_no_at_no_fmt").ravel(order="F")
+    assert np.isnan(a_ascii[3]) and np.isnan(a_raw[3])
+    assert a_ascii[0] == pytest.approx(1.5) and a_ascii[-1] == pytest.approx(8.5)
+    assert np.allclose(a_ascii, a_raw, equal_nan=True)
+
+
+def test_byteorder_auto_detection_and_explicit_override(tmp_path: Path):
+    """Auto-detect little-endian and big-endian IEEE floats (Voxet & SGrid POINTS_FILE); ties stay big-endian."""
+    nx, ny, nz = 3, 3, 2
+    vals = np.linspace(2.1, 3.8, nx * ny * nz, dtype=np.float32)
+    vals[0] = -99999.0
+    (tmp_path / "le_f4@@").write_bytes(vals.astype("<f4").tobytes())
+    (tmp_path / "be_f4@@").write_bytes(vals.astype(">f4").tobytes())
+    (tmp_path / "le_f8@@").write_bytes(vals.astype("<f8").tobytes())
+    # Integer data: ties stay big-endian by default, explicit '<' overrides
+    ints = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], dtype=np.int16)
+    (tmp_path / "be_i2@@").write_bytes(ints.astype(">i2").tobytes())
+    (tmp_path / "le_i2@@").write_bytes(ints.astype("<i2").tobytes())
+
+    vo = tmp_path / "endian.vo"
+    vo.write_text(
+        f"""GOCAD Voxet 1
+HEADER {{
+name:EndianTest
+}}
+AXIS_O 0 0 0
+AXIS_U 20 0 0
+AXIS_V 0 20 0
+AXIS_W 0 0 10
+AXIS_N {nx} {ny} {nz}
+PROPERTY 1 "le_float32"
+PROP_FILE 1 le_f4@@
+PROP_ESIZE 1 4
+PROP_ETYPE 1 IEEE
+PROP_NO_DATA_VALUE 1 -99999
+PROPERTY 2 "be_float32"
+PROP_FILE 2 be_f4@@
+PROP_ESIZE 2 4
+PROP_ETYPE 2 IEEE
+PROP_NO_DATA_VALUE 2 -99999
+PROPERTY 3 "le_float64"
+PROP_FILE 3 le_f8@@
+PROP_ESIZE 3 8
+PROP_ETYPE 3 IEEE
+PROP_NO_DATA_VALUE 3 -99999
+PROPERTY 4 "be_int16"
+PROP_FILE 4 be_i2@@
+PROP_ESIZE 4 2
+PROP_ETYPE 4 IEEE
+PROPERTY 5 "le_int16"
+PROP_FILE 5 le_i2@@
+PROP_ESIZE 5 2
+PROP_ETYPE 5 IEEE
+END
+""",
+        encoding="utf-8",
+    )
+    vox = pygocad.read(vo)  # default byteorder="auto"
+    le4 = vox.read_property("le_float32").ravel(order="F")
+    be4 = vox.read_property("be_float32").ravel(order="F")
+    le8 = vox.read_property("le_float64").ravel(order="F")
+    assert np.isnan(le4[0]) and np.isnan(be4[0]) and np.isnan(le8[0])
+    assert np.allclose(le4[1:], vals[1:], rtol=1e-5)
+    assert np.allclose(be4[1:], vals[1:], rtol=1e-5)
+    assert np.allclose(le8[1:], vals[1:], rtol=1e-5)
+    # Integer tie defaults to big-endian; explicit '<' reads little-endian int16
+    assert vox.read_property("be_int16").ravel(order="F").tolist() == ints.tolist()
+    vox_le = pygocad.read(vo, byteorder="<")
+    assert vox_le.read_property("le_int16").ravel(order="F").tolist() == ints.tolist()
+
+    # Curvilinear SGrid with little-endian POINTS_FILE
+    xs = np.array([500000.0, 500100.0])
+    ys = np.array([6500000.0, 6500100.0])
+    zs = np.array([-200.0, -100.0])
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.stack([X, Y, Z], axis=-1).astype("<f4")
+    (tmp_path / "le_pts@@").write_bytes(pts.ravel(order="F").tobytes())
+    sg = tmp_path / "curv_le.sg"
+    sg.write_text(
+        """GOCAD SGrid 1
+HEADER {
+name:CurvLE
+}
+AXIS_N 2 2 2
+POINTS_FILE le_pts@@
+END
+""",
+        encoding="utf-8",
+    )
+    sg_obj = pygocad.read(sg)
+    pts_read = sg_obj.read_points()
+    assert pts_read.shape == (2, 2, 2, 3)
+    assert np.allclose(pts_read, pts.astype(np.float64), rtol=1e-5)

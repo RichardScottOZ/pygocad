@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from pygocad._header import (
+    compute_gocad_axis_geometry,
     native_array,
     parse_gocad_common_header,
     read_gocad_binary_property,
@@ -20,7 +21,7 @@ from pygocad._header import (
 class Voxet:
     """Reader for GOCAD Voxet (.vo) 2D and 3D regular/rotated grids."""
 
-    def __init__(self, path: str | Path, byteorder: str = ">"):
+    def __init__(self, path: str | Path, byteorder: str = "auto"):
         self.path = Path(path)
         if not self.path.is_file():
             raise FileNotFoundError(f"GOCAD Voxet file not found: {self.path}")
@@ -38,30 +39,18 @@ class Voxet:
         if "N" not in self.axis:
             raise ValueError(f"{self.path.name}: missing AXIS_N")
         self.shape: tuple[int, int, int] = self.axis["N"]  # (nx, ny, nz)
-        self.origin: np.ndarray = self.axis.get("O", np.zeros(3, dtype=np.float64))
-        self.u_vec: np.ndarray = self.axis.get("U", np.array([1.0, 0.0, 0.0]))
-        self.v_vec: np.ndarray = self.axis.get("V", np.array([0.0, 1.0, 0.0]))
-        self.w_vec: np.ndarray = self.axis.get("W", np.array([0.0, 0.0, 1.0]))
-
-        nx, ny, nz = self.shape
-        self.du_vec = self.u_vec / max(nx - 1, 1)
-        self.dv_vec = self.v_vec / max(ny - 1, 1)
-        self.dw_vec = self.w_vec / max(nz - 1, 1)
-        self.spacing: tuple[float, float, float] = (
-            float(np.linalg.norm(self.du_vec)),
-            float(np.linalg.norm(self.dv_vec)),
-            float(np.linalg.norm(self.dw_vec)),
-        )
-        # Check if grid axes are aligned with +X, +Y, +Z (or 2D with nz==1)
-        self.is_axis_aligned: bool = bool(
-            abs(self.u_vec[1]) < 1e-6
-            and abs(self.u_vec[2]) < 1e-6
-            and self.u_vec[0] >= 0
-            and abs(self.v_vec[0]) < 1e-6
-            and abs(self.v_vec[2]) < 1e-6
-            and self.v_vec[1] >= 0
-            and (nz == 1 or (abs(self.w_vec[0]) < 1e-6 and abs(self.w_vec[1]) < 1e-6 and self.w_vec[2] >= 0))
-        )
+        geom = compute_gocad_axis_geometry(self.axis)
+        self.origin: np.ndarray = geom["origin"]
+        self.u_vec: np.ndarray = geom["u_vec"]
+        self.v_vec: np.ndarray = geom["v_vec"]
+        self.w_vec: np.ndarray = geom["w_vec"]
+        self.axis_min: np.ndarray = geom["axis_min"]
+        self.axis_max: np.ndarray = geom["axis_max"]
+        self.du_vec: np.ndarray = geom["du_vec"]
+        self.dv_vec: np.ndarray = geom["dv_vec"]
+        self.dw_vec: np.ndarray = geom["dw_vec"]
+        self.spacing: tuple[float, float, float] = geom["spacing"]
+        self.is_axis_aligned: bool = geom["is_axis_aligned"]
         self._prop_by_name: dict[str, str] = {p["name"]: pid for pid, p in self.properties.items()}
 
     @property
